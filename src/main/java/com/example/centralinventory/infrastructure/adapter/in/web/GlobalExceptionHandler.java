@@ -51,7 +51,6 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(PublicationException.class)
     public ResponseEntity<OperationResponse> publicationFailed(PublicationException exception) {
-        log.warn("Inventory publication failed ({})", exception.reason(), exception);
         return switch (exception.reason()) {
             case UNAVAILABLE -> publicationError(SERVICE_UNAVAILABLE, "Publication temporarily unavailable.");
             case TIMEOUT -> publicationError(GATEWAY_TIMEOUT, PUBLICATION_TIMEOUT);

@@ -7,8 +7,10 @@ import com.example.centralinventory.application.port.out.PublicationException.Re
 import lombok.RequiredArgsConstructor;
 import org.apache.kafka.common.errors.RetriableException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Component;
 
 import java.util.concurrent.CompletableFuture;
@@ -19,21 +21,30 @@ public class InventoryProducerAdapter implements InventoryProducerPort {
 
     private final KafkaTemplate<String, Object> kafkaTemplate;
 
+    private final PublicationMetrics metrics = new PublicationMetrics();
+
     @Value("${app.kafka.topic.adjust}")
     private String topic;
 
     @Override
     public CompletableFuture<Void> publisher(EventDTO dto) {
+        String correlationId = MDC.get("correlationId");
+        long start = System.nanoTime();
+        CompletableFuture<SendResult<String, Object>> send;
         try {
-            return kafkaTemplate.send(topic, dto.sku(), dto).handle((result, failure) -> {
-                if (failure != null) {
-                    throw classify(failure);
-                }
-                return null;
-            });
+            send = kafkaTemplate.send(topic, dto.sku(), dto);
         } catch (RuntimeException failure) {
-            return CompletableFuture.failedFuture(classify(failure));
+            send = CompletableFuture.failedFuture(failure);
         }
+        return send.handle((result, failure) -> {
+            long duration = System.nanoTime() - start;
+            var error = failure == null ? null : classify(failure);
+            metrics.record(duration, error, correlationId);
+            if (error != null) {
+                throw error;
+            }
+            return null;
+        });
     }
 
     private PublicationException classify(Throwable failure) {
