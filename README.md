@@ -56,8 +56,7 @@ Endpoint responsável por receber e publicar um novo evento de operação de est
 * **Método:** `POST`
 
 * **Descrição:** Solicita ajuste de estoque (incremento, decremento ou criar).
-  O request é convertido em evento e enviado para uma fila, garantindo
-  processamento assíncrono e seguro.
+  A API aguarda a confirmação do Kafka antes de responder com sucesso.
   * increment (increment) -> Incrementar quantidade de produtos
   * decrementar (decrement) -> Decrementar quantidade de produtos
   * criar (create) -> Criar registro do produto no estoque
@@ -96,17 +95,80 @@ Em caso de timeout, o resultado do envio pode ser indeterminado: o Kafka pode
 publicar o evento depois de a resposta HTTP ser enviada. Repetir o POST nessa
 situação pode gerar um novo evento.
 
+### Exemplos de erro
+
+HTTP `400`
+
+```json
+{
+  "status": 400,
+  "message": "Request errors",
+  "timestamp": "2026-01-01T12:00:00.000+00:00",
+  "errors": [
+    {
+      "fieldName": "sku",
+      "message": "SKU is required."
+    }
+  ]
+}
+```
+
+HTTP `503`
+
+```json
+{
+  "sent": false,
+  "errorMessage": "Publication temporarily unavailable.",
+  "timestamp": "2026-01-01T12:00:00.000+00:00"
+}
+```
+
+HTTP `504`
+
+```json
+{
+  "sent": false,
+  "errorMessage": "Publication timed out.",
+  "timestamp": "2026-01-01T12:00:00.000+00:00"
+}
+```
+
+O contrato está em [OpenAPI](http://localhost:8080/v3/api-docs) e pode ser
+testado no [Swagger UI](http://localhost:8080/swagger-ui/index.html).
+
 ## Ambiente de desenvolvimento com Docker
 
-Suba o broker e o Kafdrop com `docker compose up -d`. O serviço
-`kafka-init` aguarda o broker saudável e cria o tópico
-`central-inventory-adjust` se ele ainda não existir. O Kafdrop aguarda a
-conclusão dessa etapa e fica disponível em http://localhost:19000.
+Na raiz do projeto, com Java 17 e Docker Compose, execute no PowerShell
+ou substitua `.\mvnw.cmd` por `./mvnw` no Bash.
 
-Execute a aplicação com Java 17 usando `./mvnw spring-boot:run` ou
-`mvnw.cmd spring-boot:run` no Windows. Envie o JSON da seção API ao endpoint
-`POST http://localhost:8080/api/inventory/adjust` e confirme o evento no
-Kafdrop. Um cliente Kafka no host também pode consumir pelo endereço
+```sh
+.\mvnw.cmd clean test
+.\mvnw.cmd verify
+docker compose up -d
+.\mvnw.cmd spring-boot:run
+```
+
+O serviço `kafka-init` aguarda o broker saudável e cria o tópico padrão.
+Em outro terminal, envie o ajuste e confira o HTTP 202 com `sent: true`.
+
+```powershell
+Invoke-WebRequest -UseBasicParsing -Method Post -Uri http://localhost:8080/api/inventory/adjust -ContentType application/json -Body '{"sku":"12345","quantity":10,"operation":"increment"}'
+```
+
+```bash
+curl -i -H 'Content-Type: application/json' -d '{"sku":"12345","quantity":10,"operation":"increment"}' http://localhost:8080/api/inventory/adjust
+```
+
+No [Kafdrop](http://localhost:19000), abra `central-inventory-adjust` e
+confira a mensagem mais recente com chave `12345`, quantidade 10 e operação
+`increment`. Também é possível ler as chaves e eventos pelo terminal
+(encerre com Ctrl+C).
+
+```sh
+docker compose exec kafka kafka-console-consumer --bootstrap-server kafka:29092 --topic central-inventory-adjust --from-beginning --property print.key=true
+```
+
+Um cliente Kafka no host também pode consumir pelo endereço
 `localhost:9092`. Na rede Docker, o broker atende em `kafka:29092`.
 
 Use `SPRING_KAFKA_BOOTSTRAP_SERVERS` para configurar o endereço na aplicação.
@@ -124,3 +186,22 @@ internas e o prazo de 5 s por pedido (`request.timeout.ms`). O Spring MVC
 aguarda até 15 s no fluxo assíncrono, que começa após o retorno do controller.
 O produtor usa `acks=all` e idempotência no Kafka para as tentativas internas
 do mesmo envio.
+
+### Métricas e diagnóstico
+
+Filtre a saída da aplicação por `inventory.publication`. Cada linha registra
+uma tentativa concluída, incluindo falhas antes do retorno de `send`.
+`count` e `totalDurationNs` acumulam quantidade e tempo por resultado desde
+o início da instância. `durationNs` mede o último envio em nanossegundos,
+desde antes de `send` até a conclusão observada. Divida o total pela
+contagem para obter a média. Retentativas internas e erros HTTP 400 não
+geram novas contagens.
+
+O resultado é do produtor Kafka. Se o MVC devolver 504 e a confirmação
+chegar depois, o envio conta uma vez como `SUCCESS` (INFO). Falhas
+`UNAVAILABLE` e `TIMEOUT` aparecem em WARN e `INTERNAL` em ERROR, com a
+causa e o `correlationId` quando presente no MDC. Não há endpoint de métricas.
+
+Para reproduzir sucesso e falhas simuladas sem parar o broker, execute
+`.\mvnw.cmd -Dtest=InventoryPublicationMvcTest test` e procure
+`inventory.publication` e `NetworkException` na saída.
