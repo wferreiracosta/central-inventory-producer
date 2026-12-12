@@ -10,31 +10,30 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.concurrent.CompletableFuture;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.Mockito.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
-@TestPropertySource(locations = {"classpath:application-test.properties"})
 class InventoryProducerPortTest {
+
+    private static final String TOPIC = "central-inventory-adjust";
 
     private InventoryProducerPort adapter;
 
     @Mock
     private KafkaTemplate<String, Object> kafkaTemplate;
 
-    @Value("${app.kafka.topic.adjust}")
-    private String topic;
-
     @BeforeEach
     void setup() {
         MockitoAnnotations.openMocks(this);
         adapter = new InventoryProducerAdapter(kafkaTemplate);
+        ReflectionTestUtils.setField(adapter, "topic", TOPIC);
     }
 
     @ParameterizedTest
@@ -43,17 +42,19 @@ class InventoryProducerPortTest {
             "2,5,DECREMENT"
     })
     @DisplayName("Should publish event to Kafka and return future")
-    void shouldPublishEvent(String sku, Long quantity, OperationEnum operation) throws Exception {
-        final var dto = new EventDTO(new OperationRequest(sku, quantity, operation)); // Preencha conforme necessário
+    void shouldPublishEvent(String sku, Long quantity, OperationEnum operation) {
+        final var dto = new EventDTO(new OperationRequest(sku, quantity, operation));
 
         CompletableFuture<SendResult<String, Object>> future = new CompletableFuture<>();
 
-        when(kafkaTemplate.send(topic, dto.sku().toString(), dto)).thenReturn(future);
+        when(kafkaTemplate.send(TOPIC, dto.sku(), dto)).thenReturn(future);
 
         final var result = adapter.publisher(dto);
 
-        verify(kafkaTemplate, times(1)).send(topic, dto.sku().toString(), dto);
-        assertEquals(future, result);
+        verify(kafkaTemplate).send(TOPIC, dto.sku(), dto);
+        assertThat(result).isNotDone();
+        future.complete(null);
+        assertThat(result).isCompletedWithValue(null);
     }
 
 }

@@ -3,77 +3,54 @@ package com.example.centralinventory.application.service;
 import com.example.centralinventory.application.dto.EventDTO;
 import com.example.centralinventory.application.dto.OperationRequest;
 import com.example.centralinventory.application.port.out.InventoryProducerPort;
+import com.example.centralinventory.application.port.out.PublicationException;
+import com.example.centralinventory.application.port.out.PublicationException.Reason;
 import com.example.centralinventory.domain.model.OperationEnum;
-import org.apache.kafka.clients.producer.ProducerRecord;
-import org.apache.kafka.clients.producer.RecordMetadata;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
-import org.springframework.kafka.support.SendResult;
-import org.springframework.test.context.ActiveProfiles;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
-import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
-import static org.mockito.ArgumentMatchers.any;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 
-@ActiveProfiles("test")
+@ExtendWith(MockitoExtension.class)
 class InventoryServiceTest {
+
+    private static final OperationRequest REQUEST = new OperationRequest("1", 1L, OperationEnum.INCREMENT);
 
     @Mock
     private InventoryProducerPort port;
 
+    @InjectMocks
     private InventoryService service;
 
-    @BeforeEach
-    public void setUp() {
-        MockitoAnnotations.openMocks(this);
-        service = new InventoryService(port);
+    @Test
+    void shouldWaitForPublicationConfirmation() {
+        var confirmation = new CompletableFuture<Void>();
+        when(port.publisher(new EventDTO(REQUEST))).thenReturn(confirmation);
+
+        var response = service.publisher(REQUEST);
+        assertThat(response).isNotDone();
+
+        confirmation.complete(null);
+        assertThat(response.join().sent()).isTrue();
     }
 
-    @ParameterizedTest
-    @CsvSource({
-            "1,1,INCREMENT,true",
-            "2,5,DECREMENT,true"
-    })
-    @DisplayName("Testing send message with success")
-    void testingSendMessageWithSuccess(String productId, Long quantity, OperationEnum operation, boolean expected) {
-        var request = new OperationRequest(productId, quantity, operation);
+    @Test
+    void shouldPropagatePublicationFailure() {
+        var cause = new IllegalStateException("internal detail");
+        var failure = new PublicationException(Reason.INTERNAL, cause);
+        when(port.publisher(new EventDTO(REQUEST))).thenReturn(CompletableFuture.failedFuture(failure));
 
-        var record = new ProducerRecord<String, Object>("topic-test", "key", "value");
-        var metadata = new RecordMetadata(null, 0, 0, 0, 0L, 0, 0);
-        var sendResult = new SendResult<>(record, metadata);
-
-        when(port.publisher(any(EventDTO.class)))
-                .thenReturn(CompletableFuture.completedFuture(sendResult));
-
-        var future = service.publisher(request);
-        var response = future.join(); // Espera o resultado da future
-
-        assertThat(response.sent()).isEqualTo(expected);
+        assertThatThrownBy(() -> service.publisher(REQUEST).join())
+                .isInstanceOf(CompletionException.class)
+                .hasCause(failure)
+                .hasRootCause(cause);
     }
-
-
-    @ParameterizedTest
-    @CsvSource({
-            "1,1,INCREMENT,false",
-            "2,5,DECREMENT,false"
-    })
-    @DisplayName("Testing send message with error")
-    void testingSendMessageWithError(String productId, Long quantity, OperationEnum operation, boolean expected) {
-        var request = new OperationRequest(productId, quantity, operation);
-
-        when(port.publisher(any(EventDTO.class)))
-                .thenReturn(CompletableFuture.failedFuture(new RuntimeException("Kafka error")));
-
-        var future = service.publisher(request);
-        var response = future.join(); // Espera o resultado da future
-
-        assertThat(response.sent()).isEqualTo(expected);
-    }
-
 }

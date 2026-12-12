@@ -44,7 +44,7 @@ Este serviço é o ponto central de entrada para todos os eventos de estoque:
 * **Spring for Apache Kafka** (Para a produção de mensagens)
 * **Maven** (Gerenciador de dependências)
 * **Lombok** (Para reduzir boilerplate)
-* **Docker/Docker Compose** (Para rodar o Kafka e Zookeeper localmente)
+* **Docker/Docker Compose** (Para rodar o Kafka em modo KRaft localmente)
 
 ## API
 
@@ -62,47 +62,65 @@ Endpoint responsável por receber e publicar um novo evento de operação de est
   * decrementar (decrement) -> Decrementar quantidade de produtos
   * criar (create) -> Criar registro do produto no estoque
 
-Payload
+O SKU deve conter ao menos um caractere não branco. A quantidade é um inteiro não negativo.
+Zero continua válido para as três operações enquanto a regra de negócio é revisada.
 
 ```json
 {
- "sku": "12345",
- "quantity": 10,
- "operation": "increment" // "increment", "decrement" or "create"
+  "sku": "12345",
+  "quantity": 10,
+  "operation": "increment"
 }
 ```
-Resposta Imediata (202 Accepted):
+
+O HTTP `202 Accepted` confirma que o Kafka reconheceu o evento. O consumer
+aplica o ajuste de estoque separadamente.
 
 ```json
 {
- "sent": "true",
- "errorMessage": "",
- "timestamp": "2023-10-18 14:30:55"
+  "sent": true,
+  "errorMessage": null,
+  "timestamp": "2026-01-01T12:00:00.000+00:00"
 }
 ```
 
-## Ambiente de Desenvolvimento com Docker
+| HTTP | Resultado |
+| --- | --- |
+| `400` | Corpo inválido. A resposta inclui `status`, `message`, `timestamp` e `errors`. |
+| `503` | Falha transitória de publicação detectada pelo produtor. |
+| `504` | Prazo do Kafka ou da requisição assíncrona expirado. |
+| `500` | Falha inesperada de publicação. |
 
-Para facilitar a execução do ambiente de mensageria, o projeto inclui um arquivo `docker-compose.yaml` que sobe os seguintes serviços:
+As falhas de publicação retornam `sent: false`, `errorMessage` e `timestamp`.
+Em caso de timeout, o resultado do envio pode ser indeterminado: o Kafka pode
+publicar o evento depois de a resposta HTTP ser enviada. Repetir o POST nessa
+situação pode gerar um novo evento.
 
-- **Kafka:** O broker de mensagens para a comunicação assíncrona.
-- **Kafdrop:** Uma interface web para visualizar e gerenciar o estado do Kafka.
+## Ambiente de desenvolvimento com Docker
 
-### Como Executar
+Suba o broker e o Kafdrop com `docker compose up -d`. O serviço
+`kafka-init` aguarda o broker saudável e cria o tópico
+`central-inventory-adjust` se ele ainda não existir. O Kafdrop aguarda a
+conclusão dessa etapa e fica disponível em http://localhost:19000.
 
-1.  **Subir os contêineres:**
-    Navegue até a raiz do projeto e execute o seguinte comando para iniciar os serviços em background:
-    ```bash
-    docker-compose up -d
-    ```
+Execute a aplicação com Java 17 usando `./mvnw spring-boot:run` ou
+`mvnw.cmd spring-boot:run` no Windows. Envie o JSON da seção API ao endpoint
+`POST http://localhost:8080/api/inventory/adjust` e confirme o evento no
+Kafdrop. Um cliente Kafka no host também pode consumir pelo endereço
+`localhost:9092`. Na rede Docker, o broker atende em `kafka:29092`.
 
-2.  **Verificar os serviços:**
-    - O **Kafka** estará disponível para a aplicação na porta `9092`.
-    - Você pode acessar a interface do **Kafdrop** no seu navegador para monitorar os tópicos e mensagens:
-      `http://localhost:19000`
+Use `SPRING_KAFKA_BOOTSTRAP_SERVERS` para configurar o endereço na aplicação.
+Se mudar o tópico com `APP_KAFKA_TOPIC_ADJUST`, defina o mesmo valor no Compose
+e no processo da aplicação. O Compose usa armazenamento padrão do contêiner,
+sem volume nomeado. `docker compose down` encerra o ambiente. Enquanto o mesmo
+broker estiver em execução, o tópico mantém as mensagens anteriores.
 
-3.  **Derrubar os contêineres:**
-    Quando terminar de usar, execute o comando abaixo para parar e remover os contêineres:
-    ```bash
-    docker-compose down
-    ```
+### Prazos de publicação
+
+O produtor pode bloquear até 3 s em `send` aguardando metadados ou espaço no
+buffer (`max.block.ms`). Depois que o envio é enfileirado, o Kafka tem até 10 s
+para confirmar ou falhar (`delivery.timeout.ms`), incluindo as tentativas
+internas e o prazo de 5 s por pedido (`request.timeout.ms`). O Spring MVC
+aguarda até 15 s no fluxo assíncrono, que começa após o retorno do controller.
+O produtor usa `acks=all` e idempotência no Kafka para as tentativas internas
+do mesmo envio.

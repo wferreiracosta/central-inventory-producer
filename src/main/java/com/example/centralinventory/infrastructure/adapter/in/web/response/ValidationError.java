@@ -7,13 +7,13 @@ import java.util.List;
 
 public record ValidationError(
 
-        @Schema(description = "Error status", example = "404")
+        @Schema(description = "HTTP error status", example = "400")
         Integer status,
 
-        @Schema(description = "Error message", example = "Department not found")
+        @Schema(description = "Error message", example = "Request errors")
         String message,
 
-        @Schema(description = "Error timestamp", example = "2021-03-24 16:48:05.591")
+        @Schema(description = "Error timestamp", example = "2026-01-01T12:00:00.000+00:00")
         Timestamp timestamp,
 
         @Schema(description = "Errors list")
