@@ -2,7 +2,7 @@
 
 Este projeto é um microsserviço que atua como o **Producer** (Produtor) na arquitetura de gestão de estoque distribuído.
 
-Sua principal responsabilidade é atuar como o "portão de entrada" (gateway) para eventos de estoque. Ele recebe operações de inventário (como vendas, devoluções ou recebimentos) via uma API REST, valida essas operações e, em seguida, as publica de forma assíncrona em um tópico Kafka.
+A API REST valida cada operação de estoque e publica o evento no Kafka. O serviço responde com `202 Accepted` após a confirmação do Kafka. O consumer processa o evento e atualiza o estoque de forma assíncrona.
 
 Este serviço desacopla os sistemas das lojas da infraestrutura de mensageria (Kafka). Dessa forma, o backend da loja só precisa fazer uma chamada HTTP simples, sem precisar conhecer os detalhes do Kafka.
 
