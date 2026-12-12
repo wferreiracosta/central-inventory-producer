@@ -6,10 +6,10 @@ import java.io.Serializable;
 
 public record FieldMessage(
 
-        @Schema(description = "Field with error", example = "name")
+        @Schema(description = "Field with error", example = "sku")
         String fieldName,
 
-        @Schema(description = "Error message", example = "blank")
+        @Schema(description = "Error message", example = "SKU is required.")
         String message
 
 ) implements Serializable {
